@@ -24,7 +24,8 @@
     Send back the two report files named at the end of each run.
 
   Use "Windows PowerShell" (5.1), not PowerShell 7: the WinRT step only exists there (it is skipped with a note otherwise).
-  Allow the script once if needed:  powershell -ExecutionPolicy Bypass -File .\s02-followup.ps1 -Label LocationOn
+  Run it as a FILE, not by pasting its text into the console, and with the bypass flag (a downloaded file is blocked by default):
+    powershell -ExecutionPolicy Bypass -File "$HOME\Desktop\s02-followup.ps1" -Label LocationOn
 #>
 [CmdletBinding()]
 param(
@@ -235,6 +236,8 @@ function Restore {
 
 # ---------------------------------------------------------------- WinRT helpers (best effort)
 function Await-Op($op) {
+    # Not loaded by default in Windows PowerShell 5.1; without it the type lookup below fails.
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() |
         Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } |
         Select-Object -First 1
@@ -322,8 +325,15 @@ try {
             $rcOff = [W]::SetRadio($script:handle, $script:guid, $false)
             Result 'wlan_radio_off_rc' "$rcOff  (0 = ok, 5 = access denied)"
             if ($rcOff -eq 0) {
-                Result 'radio_reads_off' ([W]::RadioOn($script:handle, $script:guid) -eq 0)
-                Start-Sleep -Seconds $RadioOffHoldSec
+                # The state reads back with a delay, so poll it for the hold time instead of reading once.
+                $seenOff = $false
+                $holdEnd = [DateTime]::UtcNow.AddSeconds($RadioOffHoldSec)
+                while ([DateTime]::UtcNow -lt $holdEnd) {
+                    if ([W]::RadioOn($script:handle, $script:guid) -eq 0) { $seenOff = $true }
+                    Start-Sleep -Milliseconds 250
+                }
+                Result 'radio_reads_off' $seenOff
+                Result 'connected_while_radio_off' ([W]::Connected($script:handle, $script:guid))
             }
             $rcOn = [W]::SetRadio($script:handle, $script:guid, $true)
             Result 'wlan_radio_on_rc' $rcOn
